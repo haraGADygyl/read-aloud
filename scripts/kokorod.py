@@ -46,6 +46,10 @@ from cstext import split_chunks, synth_chunks  # noqa: E402
 # bound, not a resource one. A run of subagents reporting back fits inside it.
 MAX_QUEUE = 8
 
+# Read once, at the start: the release this process is, whatever is installed
+# later. say.py compares it with its own — see retire_older_daemon there.
+VERSION = ".".join(str(n) for n in cspaths.plugin_version(cspaths.SCRIPTS))
+
 
 class Job(object):
     __slots__ = ("session", "label", "text", "voice", "speed", "same")
@@ -108,7 +112,8 @@ class Speaker:
         with self.cv:
             return {"speaking": self.current.label if self.current else None,
                     "queued": [j.label for j in self.queue],
-                    "sessions_seen": sorted(self.seen_labels)}
+                    "sessions_seen": sorted(self.seen_labels),
+                    "version": VERSION}
 
     def _supersede_locked(self, job):
         """This session's newer reply replaces its own older ones."""

@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
-"""Tests for `read-aloud restart` where there is no systemd to do it.
+"""Tests for replacing an older daemon where there is no systemd to do it:
+`read-aloud restart`, and what say.py does by itself on a Mac.
 
     python3 -m unittest discover tests
 
@@ -12,10 +13,13 @@ The daemons here are shell loops started from a temporary data directory, and
 systemctl is a stub that fails: the real one would restart the real daemon.
 """
 
+import json
 import os
+import shutil
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -85,6 +89,120 @@ class Restart(unittest.TestCase):
                             os.path.join(ROOT, "scripts"))
         self.restart(os.path.join(self.dir, "data"))
         self.assertIsNone(other.poll())
+
+
+# Answers like the daemon and writes down what it was told, under the command
+# line say.py starts the real one with. It leaves by itself after 30 seconds.
+FAKE_DAEMON = '''
+import json, os, socket, sys
+sock, log, script = sys.argv[1:4]
+status = json.loads(os.environ.get("FAKE_STATUS") or '{"speaking": null, "queued": []}')
+if "version" not in status and script.startswith(%r):
+    manifest = os.path.join(os.path.dirname(os.path.dirname(script)),
+                            ".claude-plugin", "plugin.json")
+    status["version"] = json.load(open(manifest))["version"]
+if os.path.exists(sock):
+    os.unlink(sock)
+server = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+server.bind(sock)
+server.listen(8)
+server.settimeout(30)
+while True:
+    conn, _ = server.accept()
+    with conn:
+        line = conn.makefile().readline()
+        msg = json.loads(line) if line.strip() else {}
+        if msg.get("cmd") == "say":
+            with open(log, "a") as fh:
+                fh.write(json.dumps([script, msg["text"]]) + "\\n")
+        reply = json.dumps(status) if msg.get("cmd") == "status" else "queued"
+        try:
+            conn.sendall((reply + "\\n").encode())
+        except OSError:
+            pass
+''' % (ROOT + os.sep)
+
+IDLE = {"speaking": None, "queued": []}
+OLD = "/cache/read-aloud/0.10.0/scripts/kokorod.py"
+OURS = os.path.join(ROOT, "scripts", "kokorod.py")
+
+
+@unittest.skipUnless(sys.platform == "darwin", "only a Mac replaces it by itself")
+class ReplacedByTheNextReply(unittest.TestCase):
+
+    def setUp(self):
+        # Short and under /tmp: AF_UNIX paths cap near 104 here.
+        self.dir = tempfile.mkdtemp(dir="/tmp")
+        self.addCleanup(shutil.rmtree, self.dir, ignore_errors=True)
+        # Whatever say.py started is not our child; its command line names us.
+        self.addCleanup(subprocess.run, ["pkill", "-f", self.dir + "/"])
+        self.sock = os.path.join(self.dir, "read-aloud.sock")
+        self.log = os.path.join(self.dir, "said")
+        self.python = os.path.join(self.dir, "venv", "bin", "python")
+        with open(os.path.join(self.dir, "fake.py"), "w") as fh:
+            fh.write(FAKE_DAEMON)
+        # A shell in front, so ps shows the venv's python as it does for real.
+        executable(self.python, '''trap 'kill $!; exit' TERM
+"%s" "%s/fake.py" "%s" "%s" "$1" &
+wait
+''' % (sys.executable, self.dir, self.sock, self.log))
+        os.makedirs(os.path.join(self.dir, "models"))
+        for name in ("kokoro-v1.0.onnx", "voices-v1.0.bin"):
+            open(os.path.join(self.dir, "models", name), "w").close()
+        self.env = dict(os.environ, HOME=self.dir, XDG_RUNTIME_DIR=self.dir,
+                        READ_ALOUD_HOME=self.dir,
+                        READ_ALOUD_CONFIG=os.path.join(self.dir, "config.json"))
+
+    def daemon(self, script=OLD, **status):
+        proc = subprocess.Popen([self.python, script], env=dict(
+            self.env, FAKE_STATUS=json.dumps(dict(IDLE, **status))))
+        self.addCleanup(proc.wait)
+        self.addCleanup(proc.terminate)
+        deadline = time.time() + 5
+        while not os.path.exists(self.sock):
+            if proc.poll() is not None or time.time() > deadline:
+                self.fail("the stand-in daemon did not start")
+            time.sleep(0.05)
+        return proc
+
+    def say(self, text):
+        subprocess.run([sys.executable, os.path.join(ROOT, "scripts", "say.py"), text],
+                       env=self.env, check=True, timeout=20)
+        with open(self.log) as fh:
+            return [json.loads(line) for line in fh]
+
+    def test_an_idle_older_daemon_is_replaced_and_the_reply_is_heard(self):
+        old = self.daemon()                 # reports no version, like 0.10.0
+        self.assertEqual(self.say("hello"), [[OURS, "hello"]])
+        old.wait(timeout=5)
+
+    def test_it_happens_once(self):
+        self.daemon()
+        self.say("one")
+        before = os.stat(self.sock).st_ino
+        self.assertEqual(self.say("two"), [[OURS, "one"], [OURS, "two"]])
+        self.assertEqual(os.stat(self.sock).st_ino, before)
+
+    def test_one_that_is_speaking_is_left_to_finish(self):
+        old = self.daemon(speaking="proj")
+        self.assertEqual(self.say("hello"), [[OLD, "hello"]])
+        self.assertIsNone(old.poll())
+
+    def test_one_speaking_without_a_label_is_left_too(self):
+        old = self.daemon(speaking="")
+        self.assertEqual(self.say("hello"), [[OLD, "hello"]])
+        self.assertIsNone(old.poll())
+
+    def test_one_with_replies_waiting_is_left_to_finish(self):
+        old = self.daemon(queued=["proj"])
+        self.assertEqual(self.say("hello"), [[OLD, "hello"]])
+        self.assertIsNone(old.poll())
+
+    def test_a_newer_one_is_never_taken_back(self):
+        """A terminal not yet reloaded still sends from the release before."""
+        newer = self.daemon(version="99.0.0")
+        self.assertEqual(self.say("hello"), [[OLD, "hello"]])
+        self.assertIsNone(newer.poll())
 
 
 if __name__ == "__main__":

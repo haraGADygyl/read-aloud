@@ -12,6 +12,7 @@ can call it with whatever python3 is on the system.
 
 import json
 import os
+import signal
 import socket
 import subprocess
 import sys
@@ -48,8 +49,63 @@ def connect(timeout=1.0):
     return sock, token
 
 
+def older_daemons():
+    """Pids of this data directory's daemons that run another release's code.
+
+    Known by the venv that runs them, which stays put when the plugin moves.
+    One running our own copy is never listed: another terminal may have just
+    started it, having seen the same old daemon we did.
+    """
+    out = subprocess.run(["ps", "-axo", "pid=,command="],
+                         capture_output=True, text=True).stdout
+    found = []
+    for line in out.splitlines():
+        pid, _, command = line.strip().partition(" ")
+        if (cspaths.VENV_PY + " " in command
+                and command.endswith("/scripts/kokorod.py")
+                and not command.endswith(" " + cspaths.DAEMON)):
+            found.append(int(pid))
+    return found
+
+
+def retire_older_daemon(wait=3.0):
+    """Stop an idle daemon from an older release, so a new one takes over.
+
+    A daemon outlives the update that replaced it, for as long as the login
+    lasts. systemd users have theirs restarted by csheal.sh; a Mac has nothing
+    that would. Only ever older, never merely different: a terminal still on
+    the previous release must not take the daemon back. One that is speaking
+    or has replies waiting is left to finish — a later reply will find it idle.
+
+    Killed rather than asked: before 0.11.0 "quit" is answered and ignored.
+    """
+    try:
+        status = json.loads(send({"cmd": "status"}, start_daemon=False) or "")
+        theirs = cspaths.version_key(status.get("version"))    # none before 0.11.4
+        if theirs >= cspaths.plugin_version(cspaths.SCRIPTS):
+            return
+        if status.get("speaking") is not None or status.get("queued"):
+            return
+        pids = older_daemons()
+        for pid in pids:
+            os.kill(pid, signal.SIGTERM)
+    except (OSError, ValueError, AttributeError):
+        return
+
+    # Until it is gone it can still accept a reply, and take it down with it.
+    deadline = time.time() + wait
+    while pids and time.time() < deadline:
+        try:
+            connect()[0].close()
+        except (OSError, socket.timeout):
+            return
+        time.sleep(0.05)
+
+
 def ensure_daemon(wait=60.0):
     """Return (connection, token), starting the daemon if it isn't up yet."""
+    if sys.platform == "darwin":
+        retire_older_daemon()
     try:
         return connect()
     except (OSError, socket.timeout):

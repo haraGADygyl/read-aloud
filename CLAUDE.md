@@ -105,6 +105,8 @@ Several terminals are usually open, each holding the release it started with unt
 
 When the repair restarts the daemon, the CLI waits for the socket to answer before going on — `systemctl restart` returns as soon as the process is exec'd, but Kokoro needs a second to map, and the `status` block a few lines later would otherwise report a healthy daemon as stopped. The wait is bounded at two seconds and only happens on the run that restarted it, which is why `cs_unit_sync` distinguishes 13 (rewritten and restarted) from 10 (rewritten).
 
+macOS has no unit to rewrite, and a daemon there lives as long as the login — one ran 0.10.0 for 28 days, through two updates. So `say.py` looks before each reply it sends: the daemon reports its release in `status`, and `retire_older_daemon` stops one that is **older** than the client and **idle**, after which the usual on-demand start brings up the new one. It lives in the client rather than in `heal()` because with `hold off` the CLI may never be run. Linux without systemd and Windows still need `read-aloud restart`.
+
 Inside Claude Code none of this matters: a plugin's `bin/` is added to the Bash tool's PATH automatically, always at the current version.
 
 ## Adding a config setting means editing one file
