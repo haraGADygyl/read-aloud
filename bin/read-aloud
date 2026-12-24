@@ -481,9 +481,11 @@ print('\n'.join(sorted(Kokoro(cspaths.MODEL, cspaths.VOICES).get_voices())))" "$
     else
       # Asked first, which is all there is on Windows — Git Bash's pkill cannot
       # see native processes. pkill still follows, for a daemon from before
-      # 0.11.0 that answers "quit" with "ok" and stays up.
+      # 0.11.0 that answers "quit" with "ok" and stays up. Such a daemon runs
+      # out of an older release's directory, never this one, so it is known by
+      # the venv that runs it: that stays put when the plugin moves.
       "${SAY[@]}" --quit 2>/dev/null
-      pkill -f "$SCRIPTS/kokorod.py" 2>/dev/null
+      pkill -f "$(printf '%s' "$VENV_PY" | sed 's/[][\.*^$+?(){}|]/\\&/g') .*/scripts/kokorod\.py" 2>/dev/null
       echo "daemon stopped; it will start again on the next reply"
     fi
     ;;
