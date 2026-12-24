@@ -68,11 +68,15 @@ class LinkSync(Shell):
         return self.sh('cs_link_sync "%s" "%s"; echo "rc=$?"'
                        % (os.path.join(self.dir, "bin"), scripts))
 
+    def assert_links_to(self, root):
+        # Both sides resolved: macOS's temp directory is itself behind a link.
+        self.assertEqual(os.path.realpath(self.link()),
+                         os.path.realpath(os.path.join(root, "bin", "read-aloud")))
+
     def test_created_when_absent(self):
         new = self.plugin_tree("0.7.0")
         self.assertIn("rc=10", self.sync(os.path.join(new, "scripts")).stdout)
-        self.assertEqual(os.path.realpath(self.link()),
-                         os.path.join(new, "bin", "read-aloud"))
+        self.assert_links_to(new)
 
     def test_correct_link_is_left_alone(self):
         new = self.plugin_tree("0.7.0")
@@ -85,8 +89,7 @@ class LinkSync(Shell):
         os.symlink(os.path.join(old, "bin", "read-aloud"), self.link())
 
         self.assertIn("rc=11", self.sync(os.path.join(new, "scripts")).stdout)
-        self.assertEqual(os.path.realpath(self.link()),
-                         os.path.join(new, "bin", "read-aloud"))
+        self.assert_links_to(new)
 
     def test_a_deleted_copy_is_repaired(self):
         """Old plugin directories are usually kept, but need not be."""
@@ -96,8 +99,7 @@ class LinkSync(Shell):
         subprocess.run(["rm", "-rf", old], check=True)
 
         self.assertIn("rc=11", self.sync(os.path.join(new, "scripts")).stdout)
-        self.assertEqual(os.path.realpath(self.link()),
-                         os.path.join(new, "bin", "read-aloud"))
+        self.assert_links_to(new)
 
     def test_somebody_elses_binary_is_never_touched(self):
         new = self.plugin_tree("0.7.0")

@@ -98,8 +98,9 @@ class Directories(Home):
         its held replies to the old path."""
         data, cfg = self.old_install()
         self.run_migrate()
-        self.assertEqual(os.path.realpath(data), self.new(data))
-        self.assertEqual(os.path.realpath(cfg), self.new(cfg))
+        # Both sides resolved: macOS's temp directory is itself behind a link.
+        self.assertEqual(os.path.realpath(data), os.path.realpath(self.new(data)))
+        self.assertEqual(os.path.realpath(cfg), os.path.realpath(self.new(cfg)))
 
     def test_a_second_run_moves_nothing(self):
         self.old_install()
